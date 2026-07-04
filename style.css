@@ -62,6 +62,101 @@ body {
     background: rgba(0, 243, 255, 0.25);
 }
 
+/* ── PLAYLIST ─────────────────────── */
+.playlist-container {
+    width: 860px;
+    max-width: 100%;
+    margin-bottom: 12px;
+    background: #050505;
+    border: 1px solid #1f2a33;
+    border-radius: 4px;
+    font-family: var(--font-tech);
+    display: flex;
+    flex-direction: column;
+}
+
+.playlist-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    border-bottom: 1px solid #1f2a33;
+    background: #0a0a0c;
+}
+
+.playlist-header h3 {
+    margin: 0;
+    font-size: 12px;
+    color: var(--accent-secondary);
+    text-transform: uppercase;
+    letter-spacing: 1px;
+}
+
+.clear-btn {
+    background: #2a1111;
+    color: #ff5555;
+    border: 1px solid #4a1e1e;
+    padding: 4px 10px;
+    font-size: 10px;
+    cursor: pointer;
+    border-radius: 3px;
+    transition: all 0.2s;
+    font-family: var(--font-tech);
+}
+.clear-btn:hover {
+    background: #ff3333;
+    color: #fff;
+    border-color: #ff3333;
+}
+
+.playlist-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 120px;
+    overflow-y: auto;
+}
+
+.playlist-list li {
+    padding: 8px 12px;
+    font-size: 11px;
+    color: #9fe8ff;
+    cursor: pointer;
+    border-bottom: 1px solid #111;
+    transition: background 0.1s;
+    display: flex;
+    align-items: center;
+}
+
+.playlist-list li:last-child {
+    border-bottom: none;
+}
+
+.playlist-list li:hover {
+    background: #111;
+}
+
+.playlist-list li.active {
+    background: rgba(0, 243, 255, 0.15);
+    color: var(--accent-color);
+    font-weight: bold;
+}
+.playlist-list li.active::before {
+    content: "▶ ";
+    margin-right: 6px;
+    font-size: 10px;
+}
+.playlist-list li.empty-msg {
+    color: #555;
+    cursor: default;
+    font-style: italic;
+    justify-content: center;
+    padding: 12px;
+}
+.playlist-list li.empty-msg:hover {
+    background: transparent;
+}
+
 .blog-header {
     background-color: #000;
     color: var(--accent-color);
@@ -280,3 +375,109 @@ body {
     border: none;
     cursor: pointer;
 }
+
+/* ── ERROR MODAL ──────────────────────── */
+#error-modal {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    background: rgba(10, 10, 12, 0.85);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    z-index: 10000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 1;
+    transition: opacity 0.2s ease-out;
+}
+
+#error-modal.hidden {
+    opacity: 0;
+    pointer-events: none;
+}
+
+.error-modal-content {
+    background: var(--post-bg);
+    border: 1px solid #3a1a1a;
+    border-top: 3px solid #ff3333;
+    box-shadow: 0 10px 40px rgba(255, 51, 51, 0.15);
+    padding: 30px 40px;
+    border-radius: 6px;
+    width: 480px;
+    max-width: 90%;
+    transform: scale(1);
+    transition: transform 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+}
+
+#error-modal.hidden .error-modal-content {
+    transform: scale(0.95);
+}
+
+.error-title {
+    color: #ff3333;
+    font-family: var(--font-tech);
+    font-size: 20px;
+    margin-bottom: 15px;
+    margin-top: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.error-title::before {
+    content: "⚠️";
+    font-size: 18px;
+}
+
+#error-message {
+    color: #e0e0e0;
+    font-size: 15px;
+    margin-bottom: 20px;
+    font-family: var(--font-tech);
+    background: #1a0a0a;
+    padding: 12px;
+    border-radius: 4px;
+    border: 1px solid #331515;
+    word-break: break-word;
+}
+
+.error-measures {
+    margin-bottom: 25px;
+    font-size: 14px;
+    color: #b0b0b0;
+}
+
+.error-measures strong {
+    color: #d0d0d0;
+    display: block;
+    margin-bottom: 8px;
+}
+
+.error-measures ul {
+    margin: 0;
+    padding-left: 20px;
+}
+
+.error-measures li {
+    margin-bottom: 6px;
+}
+
+.btn-error {
+    background: #2a1111;
+    color: #ff5555;
+    border: 1px solid #4a1e1e;
+    padding: 8px 16px;
+    font-family: var(--font-tech);
+    font-size: 14px;
+    width: 100%;
+    transition: all 0.2s ease;
+}
+
+.btn-error:hover {
+    background: #ff3333;
+    color: #fff;
+    border-color: #ff3333;
+}

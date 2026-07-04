@@ -188,3 +188,20 @@ Recommended deployment shape:
 3. Use the browser upload flow for small-scale single-user deployments, or switch to object storage for persistent multi-user uploads.
 
 The repository now includes a `requirements.txt` file so dependency installation is repeatable on fresh machines and CI runners.
+
+### Docker Deployment
+
+The live-website path for this repo is Docker on a Linux host.
+
+Build and run with Docker Compose:
+```bash
+docker compose up --build
+```
+
+Or build and run directly:
+```bash
+docker build -t ascine .
+docker run -p 8000:8000 -v "$(pwd)/uploads:/app/uploads" ascine
+```
+
+The container starts in non-interactive mode with `--no-cli`, so it stays alive correctly on a real host instead of waiting for terminal input.

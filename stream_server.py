@@ -13,6 +13,7 @@ Priority Order:
 import asyncio
 import subprocess
 import json
+import sys
 import numpy as np
 import cv2
 from collections import deque
@@ -32,6 +33,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 SUPPORTED_VIDEO_EXTENSIONS = {".mp4", ".mkv", ".avi", ".mov", ".webm"}
 LOG_BUFFER = deque(maxlen=200)
+app.state.sessions = {}  # session_id -> { active_video, uploads, connected }
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
@@ -47,6 +49,17 @@ def log(message: str, *, store: bool = True) -> None:
             if line.strip():
                 LOG_BUFFER.append(line)
 
+
+async def delayed_remove(path: str, retries: int = 10, delay: float = 0.5) -> None:
+    """Retries deleting a file in the background if it's currently locked by OpenCV."""
+    for _ in range(retries):
+        if not os.path.exists(path):
+            return
+        try:
+            os.remove(path)
+            return
+        except OSError:
+            await asyncio.sleep(delay)
 
 def get_video_dimensions(path: str) -> tuple[int, int]:
     """Quickly probe a video file to get (width, height) without decoding frames."""
@@ -111,10 +124,16 @@ async def upload_video(
     pixel: bool = Form(False),
     cols: int = Form(0),
     rows: int = Form(0),
-    vol: int = Form(1),
+    vol: float = Form(1.0),
+    palette: str = Form(""),
+    loop: bool = Form(False),
     replace: bool = Form(True),
+    session_id: str = Form(""),
 ):
     """Stores an uploaded video locally and makes it the active queue."""
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Missing session_id")
+
     original_name = os.path.basename(file.filename or "")
     if not original_name or not is_supported_video(original_name):
         raise HTTPException(status_code=400, detail="Unsupported video type. Use mp4, mkv, avi, mov, or webm.")
@@ -123,15 +142,35 @@ async def upload_video(
     stored_name = f"{uuid4().hex}_{stem[:48].strip() or 'upload'}{ext.lower()}"
     stored_path = os.path.join(UPLOAD_DIR, stored_name)
 
+    MAX_FILE_SIZE = 100 * 1024 * 1024  # 100 MB
+    bytes_written = 0
+
     try:
         with open(stored_path, "wb") as target:
             while True:
                 chunk = await file.read(1024 * 1024)
                 if not chunk:
                     break
+                bytes_written += len(chunk)
+                if bytes_written > MAX_FILE_SIZE:
+                    target.close()
+                    if os.path.exists(stored_path):
+                        os.remove(stored_path)
+                    raise HTTPException(status_code=413, detail="File too large. Maximum size is 100MB.")
                 target.write(chunk)
     finally:
         await file.close()
+
+    await asyncio.sleep(0.1)
+
+    try:
+        w, h = await asyncio.to_thread(get_video_dimensions, stored_path)
+        if w == 0 or h == 0:
+            raise Exception("Invalid dimensions")
+    except Exception:
+        if os.path.exists(stored_path):
+            os.remove(stored_path)
+        raise HTTPException(status_code=400, detail="Invalid or corrupt video file.")
 
     default_cols = cols if cols > 0 else (450 if pixel else 200)
     entry = {
@@ -141,81 +180,151 @@ async def upload_video(
         "vol": vol,
         "cols": default_cols,
         "rows": rows,
+        "palette": palette,
+        "loop": loop,
+        "filename": original_name,
     }
 
-    current_queue = getattr(app.state, "queue", [])
-    app.state.queue = [entry] if replace or not current_queue else [entry, *current_queue]
-    app.state.current_index = 0
+    if session_id not in app.state.sessions:
+        app.state.sessions[session_id] = {
+            "queue": list(getattr(app.state, "queue", [])),
+            "current_index": 0,
+            "uploads": [],
+            "connected": 0
+        }
+    
+    session = app.state.sessions[session_id]
+
+    if replace or not session.get("queue"):
+        # Delete old uploads if replacing
+        for old_upload in session.get("uploads", []):
+            asyncio.create_task(delayed_remove(old_upload))
+        session["uploads"] = [stored_path]
+        session["queue"] = [entry]
+        session["current_index"] = 0
+    else:
+        session["uploads"].append(stored_path)
+        session["queue"].append(entry)
 
     return {
         "ok": True,
         "filename": original_name,
         "stored_as": stored_name,
         "video_url": f"/uploads/{stored_name}",
-        "queue_length": len(app.state.queue),
+        "queue_length": len(session["queue"]),
     }
 
-def load_playlist(playlist_path: str) -> list[dict]:
-    """Loads playlist from a JSON file and resolves all video paths."""
-    with open(playlist_path, "r", encoding="utf-8") as f:
-        items = json.load(f)
-    for item in items:
-        item["video"] = resolve_video_path(item["video"])
-    return items
+@app.get("/playlist")
+async def get_playlist(session_id: str = ""):
+    session = app.state.sessions.get(session_id, {})
+    queue = session.get("queue", [])
+    current_index = session.get("current_index", 0)
+    
+    items = []
+    for item in queue:
+        name = item.get("filename") or os.path.basename(item.get("video", "Unknown"))
+        items.append({"name": name})
+        
+    return {"queue": items, "current_index": current_index}
 
-def load_folder(folder_path: str, default_mode: int, default_vol: int) -> list[dict]:
-    """
-    Scans a folder for video files in filesystem order (top to bottom,
-    as they appear in the directory — not alphabetically sorted).
-    """
-    supported = (".mp4", ".mkv", ".avi", ".mov", ".webm")
-    entries = []
-    with os.scandir(folder_path) as it:
-        for entry in it:
-            if entry.is_file() and entry.name.lower().endswith(supported):
-                entries.append({
-                    "video": entry.path,
-                    "mode":  default_mode,
-                    "vol":   default_vol
-                })
-    # Filesystem order (no sort applied)
-    return entries
+@app.post("/play/{index}")
+async def play_index(index: int, session_id: str = ""):
+    session = app.state.sessions.get(session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    
+    queue = session.get("queue", [])
+    if index < 0 or index >= len(queue):
+        raise HTTPException(status_code=400, detail="Invalid index")
+        
+    session["current_index"] = index
+    return {"ok": True, "current_index": index}
 
-def build_queue(args) -> list[dict]:
-    """
-    Builds the video queue based on argument priority:
-      1. --playlist JSON file
-      2. --folder directory
-      3. Single positional video argument
-    """
-    if args.playlist:
-        log(f"[PLAYLIST] Loading: {args.playlist}")
-        items = load_playlist(args.playlist)
-        # Fill missing fields with global defaults
-        for item in items:
-            item.setdefault("mode", args.mode)
-            item.setdefault("vol",  args.vol)
-            item.setdefault("pixel", args.pixel)
-            
-            is_pixel = item.get("pixel", False)
-            default_cols = args.cols if args.cols is not None else (450 if is_pixel else 200)
-            item.setdefault("cols", default_cols)
-            item.setdefault("rows", args.rows)
-        return items
+@app.post("/queue/clear")
+async def clear_queue(session_id: str = ""):
+    session = app.state.sessions.get(session_id)
+    if session:
+        session["queue"] = []
+        session["current_index"] = 0
+        for upload in session.get("uploads", []):
+            asyncio.create_task(delayed_remove(upload))
+        session["uploads"] = []
+    return {"ok": True}
 
-    if args.folder:
-        log(f"[FOLDER] Scanning: {args.folder}")
-        items = load_folder(args.folder, args.mode, args.vol)
-        default_cols = args.cols if args.cols is not None else (450 if args.pixel else 200)
-        for item in items:
-            item["pixel"] = args.pixel
-            item["cols"] = default_cols
-            item["rows"] = args.rows
-        return items
+@app.post("/session/terminate")
+async def terminate_session(session_id: str = ""):
+    session = app.state.sessions.get(session_id)
+    if session:
+        for upload in session.get("uploads", []):
+            asyncio.create_task(delayed_remove(upload))
+        del app.state.sessions[session_id]
+        log(f"Session {session_id} terminated and uploads flushed.")
+    return {"ok": True}
 
-    # Legacy: single video argument
-    default_cols = args.cols if args.cols is not None else (450 if args.pixel else 200)
-    return [{"video": resolve_video_path(args.video), "mode": args.mode, "vol": args.vol, "pixel": args.pixel, "cols": default_cols, "rows": args.rows}]
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 # ── APP STATE ──────────────────────────────────────────────
@@ -230,13 +339,18 @@ async def root():
     return HTMLResponse(get_html_content())
 
 
+@app.get("/healthz")
+async def healthz():
+    return {"ok": True}
+
+
 @app.get("/logs")
 async def logs():
     return {"lines": list(LOG_BUFFER)}
 
 
 @app.get("/audio")
-async def audio_stream():
+async def audio_stream(session_id: str = ""):
     """
     Extracts and streams audio from the currently active video entry.
     Server-side volume control via the entry's 'vol' field (0-5 scale).
@@ -244,9 +358,13 @@ async def audio_stream():
       1 = Normal (1.0x)
       5 = Double  (2.0x)
     """
-    queue = getattr(app.state, "queue", [])
-    idx   = getattr(app.state, "current_index", 0)
-    entry = queue[idx] if queue else {}
+    if session_id in app.state.sessions:
+        session = app.state.sessions[session_id]
+        queue = session.get("queue", [])
+        current_index = session.get("current_index", 0)
+        entry = queue[current_index] if 0 <= current_index < len(queue) else {}
+    else:
+        entry = getattr(app.state, "default_video", None) or {}
 
     vol_level  = entry.get("vol", 1)
     video_path = entry.get("video", "video.mp4")
@@ -260,8 +378,12 @@ async def audio_stream():
         from fastapi import HTTPException
         raise HTTPException(status_code=404, detail="Video file not found")
 
-    # Map 1-5 → 1.0x-2.0x FFmpeg volume
-    ffmpeg_vol = 1.0 + (vol_level - 1) * 0.25
+    if vol_level <= 1.0:
+        # Frontend volume (0.0 - 1.0)
+        ffmpeg_vol = float(vol_level)
+    else:
+        # CLI volume (1 - 5)
+        ffmpeg_vol = 1.0 + (vol_level - 1) * 0.25
 
     def audio_generator():
         process = subprocess.Popen(
@@ -306,8 +428,21 @@ async def websocket_endpoint(websocket: WebSocket):
     """
     await websocket.accept()
 
-    # Read optional overrides from WebSocket query params (set by the browser UI)
     qp = websocket.query_params
+    session_id = qp.get("session_id", "")
+    
+    if session_id and session_id not in app.state.sessions:
+        app.state.sessions[session_id] = {
+            "queue": list(getattr(app.state, "queue", [])),
+            "current_index": 0,
+            "uploads": [],
+            "connected": 0
+        }
+    
+    session = app.state.sessions.get(session_id, None)
+    if session:
+        session["connected"] += 1
+
     try:
         override_cols = int(qp.get('cols')) if qp.get('cols') is not None else None
     except ValueError:
@@ -323,12 +458,11 @@ async def websocket_endpoint(websocket: WebSocket):
     override_pixel = None
     if qp.get('pixel') is not None:
         override_pixel = True if qp.get('pixel') in ('1', 'true', 'True') else False
-    # volume may be sent as fractional 0-1 from the browser; normalize to 0-5 scale
+    
     override_vol = None
     if qp.get('vol') is not None:
         try:
             v = float(qp.get('vol'))
-            # if fractional [0-1], scale to 0-5; otherwise treat as 0-5 already
             if 0.0 <= v <= 1.0:
                 override_vol = int(round(v * 5))
             else:
@@ -336,32 +470,41 @@ async def websocket_endpoint(websocket: WebSocket):
         except ValueError:
             override_vol = None
 
-    queue = getattr(app.state, "queue", [])
-    loop  = getattr(app.state, "loop", False)
+    override_palette = qp.get('palette') if qp.get('palette') else None
+    override_loop = None
+    if qp.get('loop') is not None:
+        override_loop = True if qp.get('loop') in ('1', 'true', 'True') else False
+
+    if session:
+        queue = session["queue"]
+    else:
+        queue = getattr(app.state, "queue", [])
 
     if not queue:
         await websocket.send_text("Error: No video in queue!")
         await websocket.close()
         return
 
-    queue_index = 0  # local index; advances through the queue
+    queue_index = session["current_index"] if session else 0
 
     try:
         while True:
             entry      = queue[queue_index]
             video_path = entry["video"]
-            # Apply browser-provided overrides if present
+            
             render_mode= override_mode if override_mode is not None else entry.get("mode", 1)
             pixel_mode = override_pixel if override_pixel is not None else entry.get("pixel", False)
             cols       = override_cols if override_cols is not None else entry.get("cols", 200)
             rows_cfg   = override_rows if override_rows is not None else entry.get("rows", 0)
+            palette    = override_palette if override_palette is not None else entry.get("palette", getattr(app.state, "palette", None))
+            loop       = override_loop if override_loop is not None else entry.get("loop", getattr(app.state, "loop", False))
             if override_vol is not None:
                 entry['vol'] = override_vol
 
-            # IMPORTANT: Update current_index BEFORE sending INIT so that
-            # when the client reloads /audio in response to INIT, the endpoint
-            # already serves the correct video's audio.
-            app.state.current_index = queue_index
+            if session:
+                session["current_index"] = queue_index
+            else:
+                app.state.current_index = queue_index
 
             log(f"[PLAYING] ({queue_index + 1}/{len(queue)}) {video_path}  "
                   f"mode={render_mode}  pixel={pixel_mode}  vol={entry['vol']}")
@@ -397,7 +540,14 @@ async def websocket_endpoint(websocket: WebSocket):
                         break
                 continue
 
-            mapper       = AsciiMapper()
+            custom_palette_list = None
+            if palette:
+                if " " in palette.strip() and len(palette.split()) > 1:
+                    custom_palette_list = palette.split()
+                else:
+                    custom_palette_list = list(palette)
+        
+            mapper       = AsciiMapper(palette=custom_palette_list)
             source_fps   = decoder.fps
             MAX_FPS      = 30
             char_byte_lut= np.array([ord(c) for c in mapper._lut], dtype=np.uint8)
@@ -478,24 +628,57 @@ async def websocket_endpoint(websocket: WebSocket):
                     wait = (frame_index * frame_t) - elapsed
                     if wait > 0:
                         await asyncio.sleep(wait)
-                    
+                    else:
+                        await asyncio.sleep(0)
+                
                     frame_index += 1
 
             finally:
                 decoder.release()
 
-            # Video finished → advance queue
             queue_index += 1
             if queue_index >= len(queue):
                 if loop:
-                    log("[LOOP] Restarting queue from the beginning.")
                     queue_index = 0
                 else:
-                    log("[DONE] All videos finished.")
                     break
+
+
+
+
+
+
+
+
+
 
     except (WebSocketDisconnect, ConnectionClosed):
         log("Client disconnected from the stream.")
+    except Exception as e:
+        import traceback
+        err_msg = traceback.format_exc()
+        log(f"[ERROR] Engine crashed: {err_msg}")
+        try:
+            await websocket.send_text(f"Error: Render engine crashed -> {str(e)}")
+        except:
+            pass
+    finally:
+        if session:
+            session["connected"] -= 1
+            if session["connected"] <= 0:
+                # Cleanup session after 10s if no reconnect
+                async def cleanup_session():
+                    await asyncio.sleep(10)
+                    if session["connected"] <= 0 and session_id in app.state.sessions:
+                        log(f"Cleaning up session {session_id}")
+                        for upload in session.get("uploads", []):
+                            if os.path.exists(upload):
+                                try:
+                                    os.remove(upload)
+                                except OSError:
+                                    pass
+                        del app.state.sessions[session_id]
+                asyncio.create_task(cleanup_session())
 
 
 ASCII_LOGO = "\033[36m" + r"""
@@ -547,17 +730,12 @@ HELP_TEXT = "\033[1;37m" + """
 
 def print_status():
     """Prints current server status."""
-    queue = getattr(app.state, "queue", [])
-    idx   = getattr(app.state, "current_index", 0)
-    loop  = getattr(app.state, "loop", False)
+    entry = getattr(app.state, "default_video", None)
     cols  = getattr(app.state, "cols", 0)
     rows  = getattr(app.state, "rows", 0)
 
     log(f"\n\033[1;37m{'═'*55}\033[0m", store=False)
-    log(f" \033[32m▶\033[0m \033[1mQueue\033[0m      : {len(queue)} video(s)")
-    log(f" \033[32m▶\033[0m \033[1mNow Playing\033[0m: {idx + 1}/{len(queue)}")
-    if queue and idx < len(queue):
-        entry = queue[idx]
+    if entry:
         px = ' \033[35m[PIXEL]\033[0m' if entry.get('pixel') else ''
         cols = entry.get('cols', cols)
         rows = entry.get('rows', rows)
@@ -565,7 +743,7 @@ def print_status():
         log(f" \033[32m▶\033[0m \033[1mSettings\033[0m   : mode={entry['mode']}{px} vol={entry['vol']}")
     res_str = f"{cols}x{rows}" if rows > 0 else f"{cols}x(auto)"
     log(f" \033[32m▶\033[0m \033[1mResolution\033[0m : {res_str}")
-    log(f" \033[32m▶\033[0m \033[1mLoop\033[0m       : {'ON' if loop else 'OFF'}")
+
     log(f"\033[1;37m{'═'*55}\033[0m\n", store=False)
 
 
@@ -608,21 +786,8 @@ if __name__ == "__main__":
     src.add_argument(
         "video",
         nargs="?",
-        default="video.mp4",
+        default=None,
         help="Single video file to stream"
-    )
-    src.add_argument(
-        "--playlist",
-        metavar="FILE",
-        default=None,
-        help="Path to a playlist JSON file\n"
-             "  Format: [{\"video\": \"a.mp4\", \"mode\": 5, \"vol\": 3}, ...]"
-    )
-    src.add_argument(
-        "--folder",
-        metavar="DIR",
-        default=None,
-        help="Path to a folder; plays all videos in filesystem order"
     )
 
     # ── Render ──
@@ -639,6 +804,7 @@ if __name__ == "__main__":
     )
     render.add_argument("--cols", type=int, default=None, help="Grid columns (default: 200 for text, 450 for pixel)")
     render.add_argument("--rows", type=int, default=0,   help="Grid rows    (default: auto from video aspect ratio)")
+    render.add_argument("--palette", default=None, help="Custom character palette, space-separated or continuous string")
 
     # ── Playback ──
     playback = parser.add_argument_group('\033[33mPlayback\033[0m')
@@ -647,11 +813,16 @@ if __name__ == "__main__":
         type=int, default=1,
         help="Volume 0-5  (0=muted, 1=normal, 5=double)"
     )
-    playback.add_argument("--loop", action="store_true", default=False, help="Loop the queue infinitely")
+    playback.add_argument(
+        "--loop", action="store_true", default=False,
+        help="Loop the playlist infinitely"
+    )
 
     # ── Server ──
     srv = parser.add_argument_group('\033[33mServer\033[0m')
+    srv.add_argument("--host", default="0.0.0.0", help="Server host (default: 0.0.0.0)")
     srv.add_argument("--port", type=int, default=8000, help="Server port (default: 8000)")
+    srv.add_argument("--no-cli", action="store_true", default=False, help="Disable the interactive console loop")
 
     args = parser.parse_args()
 
@@ -660,47 +831,46 @@ if __name__ == "__main__":
         log("[ERROR] --pixel requires a color mode (--mode 2-5). B&W mode is text-only.")
         exit(1)
 
-    # Build the queue
-    queue = build_queue(args)
-
-    if not queue:
-        log("[ERROR] No videos found. Check your --playlist / --folder / video argument.")
-        exit(1)
-
-    # Save state
-    app.state.queue         = queue
-    app.state.current_index = 0
-    app.state.loop          = args.loop
+    global_default_cols = args.cols if args.cols is not None else (450 if args.pixel else 200)
+    if args.video:
+        app.state.default_video = {"video": resolve_video_path(args.video), "mode": args.mode, "vol": args.vol, "pixel": args.pixel, "cols": global_default_cols, "rows": args.rows}
+    else:
+        app.state.default_video = None
     global_default_cols     = args.cols if args.cols is not None else (450 if args.pixel else 200)
     app.state.cols          = global_default_cols
     app.state.rows          = args.rows
+    app.state.loop          = args.loop
+    app.state.palette       = args.palette
+
+    queue = [app.state.default_video] if getattr(app.state, "default_video", None) else []
+    app.state.queue = queue
+
+    interactive = sys.stdin.isatty() and not args.no_cli
 
     # ── High FPS Warning ──
-    high_fps_videos = []
-    for entry in queue:
-        cap = cv2.VideoCapture(entry['video'])
+    if getattr(app.state, "default_video", None):
+        cap = cv2.VideoCapture(app.state.default_video['video'])
         if cap.isOpened():
             fps = cap.get(cv2.CAP_PROP_FPS)
-            if fps > 35:  # Consider > 35 as high FPS
-                high_fps_videos.append((entry['video'], fps))
-        cap.release()
-
-    if high_fps_videos:
-        log("\n\033[1;33m[WARNING] High FPS Source(s) Detected:\033[0m", store=False)
-        for vid, fps in high_fps_videos:
-            log(f"  - \033[36m{vid}\033[0m is \033[1;31m{fps:.1f} FPS\033[0m")
+            cap.release()
+            if fps > 35:
+                log("\n\033[1;33m[WARNING] High FPS Source(s) Detected:\033[0m", store=False)
+                log(f"  - \033[36m{app.state.default_video['video']}\033[0m is \033[1;31m{fps:.1f} FPS\033[0m")
         log("\033[33mASCINE is optimized for 24-30 FPS cinematic playback.")
         log("High FPS videos will automatically be decimated to ~30 FPS,")
         log("but performance may still drop depending on the system's CPU.")
         log("For optimal performance, we recommend using 30 FPS source videos.\033[0m\n", store=False)
-        
-        while True:
-            choice = input("\033[1mDo you want to continue anyway? (y/n): \033[0m").strip().lower()
-            if choice == 'y':
-                break
-            elif choice == 'n':
-                log("Exiting...")
-                exit(0)
+
+        if interactive:
+            while True:
+                choice = input("\033[1mDo you want to continue anyway? (y/n): \033[0m").strip().lower()
+                if choice == 'y':
+                    break
+                elif choice == 'n':
+                    log("Exiting...")
+                    exit(0)
+        else:
+            log("[DEPLOY] Non-interactive mode: skipping high-FPS confirmation.")
 
     # ── Startup Banner ──
     log(ASCII_LOGO, store=False)
@@ -711,9 +881,12 @@ if __name__ == "__main__":
     log(f" \033[32m▶\033[0m \033[1mResolution\033[0m: {res_str}")
     log(f" \033[32m▶\033[0m \033[1mDefault\033[0m   : mode={args.mode} | pixel={'ON' if args.pixel else 'OFF'} | vol={args.vol}")
     log(f"\033[1;37m{'─'*55}\033[0m", store=False)
-    for i, entry in enumerate(queue, 1):
-        px = ' \033[35m[PIXEL]\033[0m' if entry.get('pixel') else ''
-        log(f"  {i:2}. \033[36m{entry['video']}\033[0m  (mode={entry['mode']}{px} vol={entry['vol']})")
+    if queue:
+        for i, entry in enumerate(queue, 1):
+            px = ' \033[35m[PIXEL]\033[0m' if entry.get('pixel') else ''
+            log(f"  {i:2}. \033[36m{entry['video']}\033[0m  (mode={entry['mode']}{px} vol={entry['vol']})")
+    else:
+        log("  (no local video source configured; waiting for upload)")
     log(f"\033[1;37m{'═'*55}\033[0m\n", store=False)
     log(f" \033[1;32m🚀 Server live →\033[0m \033[4;36mhttp://localhost:{args.port}\033[0m\n")
 
@@ -722,7 +895,7 @@ if __name__ == "__main__":
         target=uvicorn.run,
         args=(app,),
         kwargs={
-            "host": "0.0.0.0",
+            "host": args.host,
             "port": args.port,
             "ws_ping_interval": None,
             "ws_ping_timeout": None,
@@ -731,4 +904,7 @@ if __name__ == "__main__":
         daemon=True
     )
     server_thread.start()
-    command_loop()
+    if interactive:
+        command_loop()
+    else:
+        server_thread.join()

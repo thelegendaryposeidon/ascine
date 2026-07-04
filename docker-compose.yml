@@ -1,0 +1,10 @@
+services:
+  ascine:
+    build: .
+    ports:
+      - "${PORT:-8000}:8000"
+    environment:
+      PORT: ${PORT:-8000}
+    volumes:
+      - ./uploads:/app/uploads
+    restart: unless-stopped

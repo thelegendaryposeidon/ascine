@@ -14,6 +14,8 @@ const container = document.getElementById('player-container');
 const overlay   = document.getElementById('play-overlay');
 const audioEl   = document.getElementById('ascii-audio');
 const volumeSlider = document.getElementById('volume-slider');
+const paletteInput = document.getElementById('palette-input');
+const loopModeCheckbox = document.getElementById('loop-mode');
 const settingsToggle = document.getElementById('settings-toggle');
 const settingsPanel = document.getElementById('settings-panel');
 const renderModeSelect = document.getElementById('render-mode');
@@ -29,8 +31,15 @@ const logConsole = document.getElementById('log-console');
 // ── STATE ──
 let state = 'IDLE'; // IDLE | PLAYING
 let ws = null;
+const sessionId = Math.random().toString(36).substring(2) + Date.now().toString(36);
 const frameBuffer = [];
-const BUFFER_SIZE = 4;
+const MAX_BUFFER_SIZE = 120;
+const MIN_BUFFER_FRAMES = 24;
+const BUFFER_UNDERRUN = 4;
+let isBuffering = false;
+let streamEnded = false;
+let pausedTime = 0;
+let pauseStart = 0;
 let targetFps = 24;
 let frameInterval = 1000 / targetFps;
 let renderMode = 1;
@@ -152,7 +161,9 @@ function startStream() {
         rows: parseInt(rowsInput ? rowsInput.value : 0) || undefined,
         mode: renderModeSelect ? renderModeSelect.value : undefined,
         pixel: pixelModeCheckbox && pixelModeCheckbox.checked ? 1 : 0,
-        vol: volumeSlider ? volumeSlider.value : undefined
+        vol: volumeSlider ? volumeSlider.value : undefined,
+        palette: paletteInput && paletteInput.value ? paletteInput.value : undefined,
+        loop: loopModeCheckbox && loopModeCheckbox.checked ? 1 : 0
     };
     connectWebSocket(opts);
 }
@@ -170,7 +181,10 @@ async function uploadAndPlay(file) {
     formData.append('cols', colsInput ? colsInput.value : '0');
     formData.append('rows', rowsInput ? rowsInput.value : '0');
     formData.append('vol', volumeSlider ? volumeSlider.value : '1');
-    formData.append('replace', 'true');
+    formData.append('palette', paletteInput && paletteInput.value ? paletteInput.value : '');
+    formData.append('loop', loopModeCheckbox && loopModeCheckbox.checked ? 'true' : 'false');
+    formData.append('replace', 'false');
+    formData.append('session_id', sessionId);
 
     const response = await fetch('/upload', {
         method: 'POST',
@@ -182,11 +196,19 @@ async function uploadAndPlay(file) {
         throw new Error(message || 'Upload failed');
     }
 
-    if (state === 'PLAYING') {
-        finishStream();
+    if (state !== 'PLAYING') {
+        startStream();
+    } else {
+        statusEl.textContent = 'Queued';
+        statusEl.style.color = 'rgba(255,255,255,0.6)';
+        setTimeout(() => {
+            if (state === 'PLAYING') {
+                statusEl.textContent = 'Playing';
+                statusEl.style.color = 'var(--accent-secondary)';
+            }
+        }, 2000);
+        refreshPlaylist();
     }
-
-    startStream();
 }
 
 // UI wiring: toggle settings panel, apply, and volume control
@@ -308,6 +330,10 @@ function connectWebSocket(opts = {}) {
     frameBuffer.length = 0;
     frameCount = 0;
     currentFps = 0;
+    streamEnded = false;
+    isBuffering = true;
+    pausedTime = 0;
+    pauseStart = 0;
 
     // Audio is loaded later in INIT handler (Audio Ready Gate).
     // Don't preload here — causes race conditions with vol=0 (204 response).
@@ -320,6 +346,9 @@ function connectWebSocket(opts = {}) {
     if (opts.mode) qs.set('mode', String(opts.mode));
     if (typeof opts.pixel !== 'undefined') qs.set('pixel', String(opts.pixel));
     if (typeof opts.vol !== 'undefined') qs.set('vol', String(opts.vol));
+    if (opts.palette) qs.set('palette', String(opts.palette));
+    if (typeof opts.loop !== 'undefined') qs.set('loop', String(opts.loop));
+    qs.set('session_id', sessionId);
     const url = `${protocol}//${location.host}/ws` + (qs.toString() ? ('?' + qs.toString()) : '');
     ws = new WebSocket(url);
     ws.binaryType = 'arraybuffer';
@@ -346,18 +375,20 @@ function connectWebSocket(opts = {}) {
                 // This prevents the 0.5s initial stutter.
                 readyToRender = false;
                 state = 'PLAYING';
+                isBuffering = true;
 
                 const beginRendering = () => {
                     readyToRender = true;
                     streamStartTime = performance.now();
-                    lastRenderTime = performance.now();
-                    lastFpsUpdate = lastRenderTime;
+                    lastRenderTime = streamStartTime;
+                    lastFpsUpdate = streamStartTime;
+                    pauseStart = streamStartTime;
                     requestAnimationFrame(renderFrame);
                 };
 
                 if (audioEl) {
                     audioEl.pause();
-                    audioEl.src = '/audio?' + Date.now();
+                    audioEl.src = '/audio?session_id=' + sessionId + '&_t=' + Date.now();
                     audioEl.volume = volumeSlider ? volumeSlider.value : 1.0;
                     audioEl.load();
                     audioEl.play().catch(() => {});
@@ -396,18 +427,13 @@ function connectWebSocket(opts = {}) {
             frameBuffer.push({ data: frameData, time: frameTime });
         }
 
-        while (frameBuffer.length > BUFFER_SIZE * 5) frameBuffer.shift();
+        while (frameBuffer.length > MAX_BUFFER_SIZE) frameBuffer.shift();
     };
 
-    ws.onopen = () => { statusEl.textContent = 'Buffering...'; };
+    ws.onopen = () => { statusEl.textContent = 'Connecting...'; };
 
     ws.onclose = () => {
-        if (state === 'PLAYING') {
-            statusEl.textContent = 'Stream Ended.';
-            statusEl.style.color = '#888';
-            if (audioEl) audioEl.pause();
-            setTimeout(() => finishStream(), 800);
-        }
+        streamEnded = true;
     };
 
     ws.onerror = () => {
@@ -425,12 +451,47 @@ function renderFrame(now) {
     if (state !== 'PLAYING' || !readyToRender) return;
     requestAnimationFrame(renderFrame);
 
+    if (isBuffering) {
+        if (streamEnded && frameBuffer.length === 0) {
+            statusEl.textContent = 'Stream Ended.';
+            statusEl.style.color = '#888';
+            setTimeout(() => finishStream(), 800);
+            return;
+        }
+        if (frameBuffer.length >= MIN_BUFFER_FRAMES || streamEnded) {
+            isBuffering = false;
+            pausedTime += (now - pauseStart);
+            if (audioEl && audioEl.readyState >= 1 && audioEl.paused) {
+                audioEl.play().catch(e => console.warn(e));
+            }
+        } else {
+            statusEl.textContent = `Buffering... ${Math.round((frameBuffer.length / MIN_BUFFER_FRAMES) * 100)}%`;
+            return;
+        }
+    } else {
+        if (frameBuffer.length === 0 && streamEnded) {
+            statusEl.textContent = 'Stream Ended.';
+            statusEl.style.color = '#888';
+            if (audioEl) audioEl.pause();
+            setTimeout(() => finishStream(), 800);
+            return;
+        }
+        if (frameBuffer.length < BUFFER_UNDERRUN && !streamEnded) {
+            isBuffering = true;
+            pauseStart = now;
+            if (audioEl && !audioEl.paused) {
+                audioEl.pause();
+            }
+            return;
+        }
+    }
+
     // ── MASTER CLOCK LOGIC ──
     let masterClock;
     if (audioEl && audioEl.readyState >= 1 && !audioEl.paused) {
         masterClock = audioEl.currentTime;
     } else {
-        masterClock = (now - streamStartTime) / 1000.0;
+        masterClock = (now - streamStartTime - pausedTime) / 1000.0;
     }
 
     if (frameBuffer.length === 0) return;
@@ -549,4 +610,64 @@ window.addEventListener('resize', () => {
     };
     syncSize(canvas);
     syncSize(player);
+});
+
+// ── PLAYLIST LOGIC ──
+const playlistList = document.getElementById('playlist-list');
+const clearQueueBtn = document.getElementById('clear-queue-btn');
+let playlistTimer = null;
+
+async function refreshPlaylist() {
+    if (!playlistList) return;
+    try {
+        const res = await fetch('/playlist?session_id=' + sessionId + '&t=' + Date.now());
+        if (!res.ok) return;
+        const data = await res.json();
+        
+        if (data.queue.length === 0) {
+            playlistList.innerHTML = '<li class="empty-msg">No videos in queue</li>';
+            return;
+        }
+
+        playlistList.innerHTML = '';
+        data.queue.forEach((item, index) => {
+            const li = document.createElement('li');
+            li.textContent = item.name;
+            if (index === data.current_index) {
+                li.classList.add('active');
+            }
+            li.addEventListener('click', async () => {
+                await fetch('/play/' + index + '?session_id=' + sessionId, { method: 'POST' });
+                refreshPlaylist();
+                if (state === 'PLAYING') {
+                    finishStream();
+                    setTimeout(() => startStream(), 150);
+                } else {
+                    startStream();
+                }
+            });
+            playlistList.appendChild(li);
+        });
+    } catch (e) {
+        console.error('Failed to fetch playlist', e);
+    }
+}
+
+if (clearQueueBtn) {
+    clearQueueBtn.addEventListener('click', async () => {
+        await fetch('/queue/clear?session_id=' + sessionId, { method: 'POST' });
+        if (state === 'PLAYING') {
+            finishStream();
+        }
+        refreshPlaylist();
+    });
+}
+
+// Periodically refresh the playlist
+refreshPlaylist();
+playlistTimer = setInterval(refreshPlaylist, 2000);
+
+// Imperatively flush the session when exiting the interface
+window.addEventListener('beforeunload', () => {
+    navigator.sendBeacon('/session/terminate?session_id=' + sessionId);
 });
