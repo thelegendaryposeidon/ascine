@@ -10,6 +10,7 @@ const player    = document.getElementById('ascii-player');
 const canvas    = document.getElementById('ascii-canvas');
 const ctx       = canvas.getContext('2d');
 const statusEl  = document.getElementById('status');
+const uploadStatusEl = document.getElementById('status-indicator');
 const container = document.getElementById('player-container');
 const overlay   = document.getElementById('play-overlay');
 const audioEl   = document.getElementById('ascii-audio');
@@ -171,8 +172,10 @@ function startStream() {
 async function uploadAndPlay(file) {
     if (!file) return;
     if (uploadField) uploadField.value = file.name;
-    statusEl.textContent = 'Uploading...';
-    statusEl.style.color = 'var(--accent-color)';
+    if (uploadStatusEl) {
+        uploadStatusEl.textContent = 'Uploading...';
+        uploadStatusEl.style.color = 'var(--accent-color)';
+    }
 
     const formData = new FormData();
     formData.append('file', file);
@@ -192,21 +195,30 @@ async function uploadAndPlay(file) {
     });
 
     if (!response.ok) {
-        const message = await response.text();
-        throw new Error(message || 'Upload failed');
+        const text = await response.text();
+        let errMsg = 'Upload failed';
+        try {
+            const json = JSON.parse(text);
+            errMsg = json.detail || json.message || text;
+        } catch(e) {
+            errMsg = text || errMsg;
+        }
+        throw new Error(errMsg);
     }
 
     if (state !== 'PLAYING') {
         startStream();
     } else {
-        statusEl.textContent = 'Queued';
-        statusEl.style.color = 'rgba(255,255,255,0.6)';
-        setTimeout(() => {
-            if (state === 'PLAYING') {
-                statusEl.textContent = 'Playing';
-                statusEl.style.color = 'var(--accent-secondary)';
-            }
-        }, 2000);
+        if (uploadStatusEl) {
+            uploadStatusEl.textContent = 'Queued';
+            uploadStatusEl.style.color = 'rgba(255,255,255,0.6)';
+            setTimeout(() => {
+                if (uploadStatusEl) {
+                    uploadStatusEl.textContent = 'Ready';
+                    uploadStatusEl.style.color = 'rgba(255,255,255,0.4)';
+                }
+            }, 2000);
+        }
         refreshPlaylist();
     }
 }
@@ -259,12 +271,16 @@ if (uploadField && uploadInput) {
         if (!file) return;
         try {
             await uploadAndPlay(file);
-            statusEl.textContent = 'Upload ready';
-            statusEl.style.color = 'var(--accent-color)';
+            if (uploadStatusEl) {
+                uploadStatusEl.textContent = 'Upload ready';
+                uploadStatusEl.style.color = 'var(--accent-color)';
+            }
         } catch (error) {
             console.error(error);
-            statusEl.textContent = 'Upload failed';
-            statusEl.style.color = '#ff0000';
+            if (uploadStatusEl) {
+                uploadStatusEl.textContent = 'Upload failed';
+                uploadStatusEl.style.color = '#ff0000';
+            }
         } finally {
             uploadInput.value = '';
         }

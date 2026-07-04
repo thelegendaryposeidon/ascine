@@ -41,6 +41,7 @@
                         <label class="upload-label" for="upload-field">Upload</label>
                         <input id="upload-field" class="upload-field" type="text" readonly placeholder="Choose a video file...">
                         <input id="upload-input" type="file" accept="video/*" hidden>
+                        <div id="status-indicator" class="upload-status" style="margin-left: 1rem; color: var(--accent-color); font-size: 0.9rem;">Ready</div>
                     </div>
                     <div class="settings">
                         <button id="settings-toggle" class="settings-toggle">Settings ▾</button>
@@ -131,7 +132,7 @@
     </main>
 
     <!-- Core Engine Logic -->
-    <script src="/static/app.js?v=2"></script>
+    <script src="/static/app.js?v=3"></script>
 
     <!-- Error Modal -->
     <div id="error-modal" class="hidden">

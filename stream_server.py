@@ -142,7 +142,7 @@ async def upload_video(
     stored_name = f"{uuid4().hex}_{stem[:48].strip() or 'upload'}{ext.lower()}"
     stored_path = os.path.join(UPLOAD_DIR, stored_name)
 
-    MAX_FILE_SIZE = 100 * 1024 * 1024  # 100 MB
+    MAX_FILE_SIZE = 500 * 1024 * 1024  # 500 MB
     bytes_written = 0
 
     try:
@@ -156,7 +156,7 @@ async def upload_video(
                     target.close()
                     if os.path.exists(stored_path):
                         os.remove(stored_path)
-                    raise HTTPException(status_code=413, detail="File too large. Maximum size is 100MB.")
+                    raise HTTPException(status_code=413, detail="File too large. Maximum size is 500MB.")
                 target.write(chunk)
     finally:
         await file.close()
