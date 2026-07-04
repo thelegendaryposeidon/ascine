@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ASCINE - Dynamic Typography Engine</title>
+
+    <!-- Google Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600&display=swap" rel="stylesheet">
+
+    <!-- Core Styles -->
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+    <!-- Header Section -->
+    <header class="blog-header">
+        <h1>ASCINE</h1>
+        <p>Turning the web into a living, breathing typographic canvas.</p>
+    </header>
+
+    <!-- Main Content -->
+    <main class="blog-container">
+        <article class="blog-post">
+            <h2 class="post-title">The Web Was Never Meant to Be Static</h2>
+            <div class="post-meta">Manifesto // May 4, 2026 // ASCINE Core Team</div>
+
+            <p class="post-content">
+                Every character on this page is potential energy. The web was built on text — HTML, 
+                the very skeleton of every site you visit, is nothing but structured characters. Yet 
+                somewhere along the way, we forgot that text itself can be the medium, not just the 
+                message. ASCINE exists to remind us: every glyph is a pixel waiting to move.
+                message. ASCINE exists to remind us: every glyph is a pixel waiting to move.
+            </p>
+
+            <!-- Video Wrapper -->
+            <div class="video-wrapper">
+                <div class="top-controls">
+                    <div class="upload-control">
+                        <label class="upload-label" for="upload-field">Upload</label>
+                        <input id="upload-field" class="upload-field" type="text" readonly placeholder="Choose a video file...">
+                        <input id="upload-input" type="file" accept="video/*" hidden>
+                    </div>
+                    <div class="settings">
+                        <button id="settings-toggle" class="settings-toggle">Settings ▾</button>
+                        <div id="settings-panel" class="settings-panel hidden">
+                            <div class="setting-row">
+                                <label for="render-mode">Mode</label>
+                                <select id="render-mode">
+                                    <option value="1">1 — B&amp;W</option>
+                                    <option value="2">2 — 512 Colors</option>
+                                    <option value="3">3 — 32K Colors</option>
+                                    <option value="4">4 — 262K Colors</option>
+                                    <option value="5">5 — 16M Colors</option>
+                                </select>
+                            </div>
+                            <div class="setting-row">
+                                <label for="pixel-mode">Pixel Mode</label>
+                                <input id="pixel-mode" type="checkbox">
+                            </div>
+                            <div class="setting-row">
+                                <label for="cols-input">Cols</label>
+                                <input id="cols-input" type="number" min="1" value="200">
+                            </div>
+                            <div class="setting-row">
+                                <label for="rows-input">Rows (0=auto)</label>
+                                <input id="rows-input" type="number" min="0" value="0">
+                            </div>
+                            <div class="setting-row">
+                                <label for="volume-slider">Volume</label>
+                                <input id="volume-slider" type="range" min="0" max="1" step="0.05" value="1">
+                            </div>
+                            <div class="setting-row actions">
+                                <button id="apply-settings" class="btn">Apply</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div id="fps-display" class="fps-display">FPS: --</div>
+                </div>
+
+                <pre id="log-console" class="log-console" aria-label="Command line logs" aria-live="polite">Logs will appear here.</pre>
+
+                <div id="status" class="status">System Ready</div>
+
+                <!-- Main Player Container -->
+                <div id="player-container">
+                    <!-- Text-based rendering (B&W Mode) -->
+                    <pre id="ascii-player"></pre>
+
+                    <!-- Canvas-based rendering (Color Modes) -->
+                    <canvas id="ascii-canvas"></canvas>
+
+                    <!-- Interaction Overlay -->
+                    <div id="play-overlay">
+                        <div class="play-btn"></div>
+                        <span class="play-label">Initialize Uplink</span>
+                    </div>
+                </div>
+
+                <!-- Hidden Audio Element -->
+                <audio id="ascii-audio" preload="none"></audio>
+            </div>
+
+            <p class="post-content">
+                This is not a video player in the traditional sense. There is no &lt;video&gt; tag here, 
+                no compressed binary stream decoded by your GPU. Instead, a WebSocket pushes raw 
+                character data at 24+ frames per second, and your browser renders it as pure text — 
+                the same primitive that built the entire internet. The web becomes dynamic not through 
+                heavier payloads, but by rethinking what was already there.
+            </p>
+        </article>
+    </main>
+
+    <!-- Core Engine Logic -->
+    <script src="/static/app.js"></script>
+</body>
+
+</html>

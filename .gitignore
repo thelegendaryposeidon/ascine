@@ -1,0 +1,30 @@
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+
+# Video files (too large for GitHub, user provides their own)
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.webm
+uploads/
+
+# Environment & IDE
+.env
+.vscode/
+.idea/
+.python-version
+
+# Build and cache artifacts
+dist/
+build/
+*.log
+
+# Personal notes
+mynotes.txt
+
+# Old versions
+*-previous-ver-*
